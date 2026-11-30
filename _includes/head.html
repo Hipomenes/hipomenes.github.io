@@ -62,7 +62,7 @@
 
         {% assign sorted_pages = site.pages | sort:"title" %}
         {% for node in sorted_pages %}
-        {% if node.title != null %}
+        {% if node.title != null and node.title != "" %}
             <a class="silver fw2 helvetica hover-red system-sans-serif ttc no-underline
                 {% if node.url == page.url %}red
                 {% endif %}" href="{{ node.url }}">{{ node.title }}</a>
