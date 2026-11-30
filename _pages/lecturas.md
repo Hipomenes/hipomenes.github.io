@@ -17,7 +17,7 @@ Here is a collection of thematic lists that I use to keep track of the books I r
     </time>
 
     <div class="di-ns mb2">
-    <a class="link black hover-red" href="{{ BASE_PATH }}{{ post.url }}">
+    <a class="link black" href="{{ BASE_PATH }}{{ post.url }}">
         {{ post.title }}
     </a><br>
     </div>

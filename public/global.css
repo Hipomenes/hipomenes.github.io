@@ -26,6 +26,14 @@ a {
 a:hover,
 a:focus {
     background-color: #ffde37;
+    font-weight: 700;
+}
+
+/* Page navigation keeps its own style: grey, red on hover, no highlight */
+.site-nav a:hover,
+.site-nav a:focus {
+    background-color: transparent;
+    font-weight: 200;
 }
 
 article {
