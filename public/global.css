@@ -20,12 +20,12 @@ html *
 a {
     font-weight: 500;
     color: #111;
-    text-decoration: underline;
-    text-decoration-color: #ff4136;
+    text-decoration: none;
 }
 
-a:hover {
-    color: #ff4136;
+a:hover,
+a:focus {
+    background-color: #ffde37;
 }
 
 article {
