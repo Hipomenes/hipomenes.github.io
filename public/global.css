@@ -19,7 +19,13 @@ html *
 
 a {
     font-weight: 500;
-    color: pink;    
+    color: #111;
+    text-decoration: underline;
+    text-decoration-color: #ff4136;
+}
+
+a:hover {
+    color: #ff4136;
 }
 
 article {

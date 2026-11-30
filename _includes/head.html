@@ -2,16 +2,15 @@
 <html lang="en">
 
 <head>
+  <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="/public/global.css">
   <link rel="stylesheet" href="/public/tachyons/css/tachyons.min.css">
   
-  <!-- github serves feed.xml in ASCII instead of UTF8. Change file extenstion and indicate here. -->
-  <link rel="alternate" type="application/atom+xml" title="{{ site.name }} — Feed" href="{{ site.url }}/feed.atom" />
-  <meta http-equiv="content-type" content="text/html; charset=utf-8">
+  <link rel="alternate" type="application/rss+xml" title="{{ site.title }}" href="{{ site.url }}/feed.xml" />
 
   <!-- Canonical URL -->
-  <link rel="canonical" href="{{ page.url }}" />
+  <link rel="canonical" href="{{ site.url }}{{ page.url }}" />
 
   <!-- Fonts -->  
 
