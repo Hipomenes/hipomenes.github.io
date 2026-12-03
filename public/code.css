@@ -2,7 +2,7 @@
 
 code, kbd, samp, pre, .code,
 pre *, code * {
-    font-family: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+    font-family: 'Inconsolata', ui-monospace, Menlo, Consolas, monospace;
     font-size: 0.85em;
 }
 
@@ -64,3 +64,10 @@ div.highlighter-rouge, figure.highlight {
 .highlight .ge { font-style: italic; }
 .highlight .gs { font-weight: 600; }
 .highlight .err { color: inherit; background: none; }
+
+/* The footer uses <code> for its typography, not for code: no background */
+.site-footer code {
+    background: none;
+    padding: 0;
+    border-radius: 0;
+}
