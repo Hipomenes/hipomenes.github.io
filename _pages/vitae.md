@@ -11,11 +11,6 @@ title: "vitae"
 ## Current Appointments
 <ol class="fa-ul">
   <li><span class="fa-li"><i class="fa fa-user-circle"></i></span>Assistant Professor of Comparative Literature, University of California, Irvine (2022–present)</li>
-  <li><span class="fa-li"><i class="fa fa-user-circle"></i></span>Assistant Professor of Latin American and Iberian Cultures (0% joint appointment), University of California, Irvine (2023–present)</li>
-  <li><span class="fa-li"><i class="fa fa-user-circle"></i></span>Assistant Professor of History (0% affiliate appointment), University of California, Irvine (2024–present)</li>
-  <li><span class="fa-li"><i class="fa fa-user-circle"></i></span>Director of Undergraduate Studies, Department of Comparative Literature, University of California, Irvine (2026–present)</li>
-  <li><span class="fa-li"><i class="fa fa-user-circle"></i></span>Co-director, Early Modern Iberian Worlds Research Cluster, University of California, Irvine</li>
-  <li><span class="fa-li"><i class="fa fa-user-circle"></i></span>Director, MEMIC (Medieval &amp; Early Modern Iberian Cultures), an international draft-workshop network (2018–present)</li>
 </ol>
 
 ## Previous Appointments
