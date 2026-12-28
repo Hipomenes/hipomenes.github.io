@@ -26,7 +26,6 @@ a {
 a:hover,
 a:focus {
     background-color: #ffde37;
-    font-weight: 700;
 }
 
 /* Page navigation keeps its own style: grey, red on hover, no highlight */
@@ -68,8 +67,43 @@ h4 {
     margin: 0cm 0cm 0cm 0cm;
 }
 
-h2 {
-    font-weight: bold;
+/* Headings and strong text: all small caps, medium weight, no bold.
+   Headings that carry their own classes (course banners, poems) are left alone. */
+h1:not([class]),
+h2:not([class]),
+h3:not([class]),
+h4:not([class]),
+.post-title,
+.page-title,
+html th,
+html strong,
+html b {
+    font-weight: 500;
+    font-variant-caps: all-small-caps;
+    letter-spacing: .05em;
+}
+
+h1:not([class]),
+h2:not([class]),
+h3:not([class]),
+h4:not([class]) {
+    font-size: 1.12em;
+}
+
+.post-title,
+.page-title {
+    font-size: 1.65rem;
+}
+
+html strong,
+html b {
+    letter-spacing: .03em;
+}
+
+/* Code keeps its own capitals */
+code, kbd, samp, pre, .code {
+    font-variant-caps: normal;
+    letter-spacing: normal;
 }
 
 ul, ol {
