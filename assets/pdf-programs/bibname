@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+"""bibname: rename PDFs to author + year + two title words
+(townsend2003burying-white.pdf), only when the PDF itself makes the answer
+obvious; collect them in ~/Downloads/to-library with their BibLaTeX entries.
+
+  bibname              PDFs loose in ~/Downloads, newest first
+  bibname FOLDER       PDFs loose in another folder
+  bibname -n 30        look at only 30 PDFs this time
+  bibname --search     also look up PDFs that have no DOI, by their title
+  bibname --undo       reverse the last run: names, places and entries
+
+A PDF is recognized only if it carries a DOI, JSTOR link or ISBN, a library
+record exists for it, and the title and author in that record are printed in
+the opening pages. Books of 60 pages or more whose file name follows the pattern
+"title -- author -- place, year -- publisher -- ISBN" are named from the file
+name. Everything else stays as it is. The plan is shown first and
+nothing changes until you answer y.
+
+The entries go into ~/Downloads/to-library/new-entries.bib, ready to import.
+Only the DOI or ISBN goes online (Crossref, Open Library), never the PDF.
+
+With --search, a PDF of 4 pages or more that looks published is also looked up
+in Crossref by up to 12 words of its title or file name. A result counts only
+if its title and author are printed in the opening pages and the year, journal
+or page count agrees as well.
+
+Ctrl+C stops looking and shows what was found so far. Lookups are remembered
+for 30 days. PDFs left behind are listed, with the reason, in
+~/Downloads/to-library/left-behind.tsv.
+Needs Python 3 and poppler-utils.
+"""
+import argparse, html, json, os, re, shutil, subprocess, sys, time
+import unicodedata, urllib.error, urllib.parse, urllib.request
+from collections import Counter
+from pathlib import Path
+
+LOG = Path.home() / ".local/state/bibname/last.json"
+DEST = Path.home() / "Downloads" / "to-library"
+BIB = DEST / "new-entries.bib"
+LEFT = DEST / "left-behind.tsv"
+CACHE = Path.home() / ".cache/bibname.json"
+# Words that never count as the first title word.
+SMALL = set("""a an the and or of on in to for from with by at as
+el la los las lo un una unos unas y e o de del al en por para con sobre
+le les l une des du et au aux dans sur pour der die das ein eine und von zu im
+il gli i uno di da e o os as um uma do dos das no na em""".split())
+
+
+BOOKS = ("book", "monograph", "edited-book", "reference-book")
+ENTRY = {"journal-article": "article", "edited-book": "collection", "book-chapter": "incollection",
+         "book-section": "incollection", "proceedings-article": "inproceedings",
+         "reference-entry": "inreference"}
+
+
+class Offline(Exception):
+    pass
+
+
+def run(*cmd):
+    r = subprocess.run(cmd, capture_output=True)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+
+
+def get(url):
+    """JSON from the web; None when there is no such record."""
+    req = urllib.request.Request(url, headers={"User-Agent": "bibname/1.0 (personal PDF renamer)"})
+    for wait in (2, 6, 0):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as err:
+            if err.code in (400, 404):
+                return None
+        except (OSError, ValueError):
+            pass
+        time.sleep(wait)
+    raise Offline(urllib.parse.urlsplit(url).netloc)
+
+
+def fold(s):
+    """Lower case, no accents, single spaces, letters and digits only."""
+    s = re.sub(r"[-\u00ad\u2010]\s*\n\s*", "", s)
+    s = s.replace("ß", "ss").replace("æ", "ae").replace("œ", "oe").replace("ø", "o")
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+    s = re.sub(r"['\u2019\u02bc`]", "", s)
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def printed(phrase, text):
+    return bool(phrase) and f" {phrase} " in f" {text} "
+
+
+def plain(s):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", s or ""))).strip()
+
+
+def surname(name):
+    """Last name from a full name, or "" when it could be a double surname."""
+    if "," in name:
+        return name.split(",")[0].strip()
+    parts = [w for w in name.split()
+             if not re.fullmatch(r"(\w[._])+|\w|Jr[._]?|Sr[._]?|I{2,3}|Fray|Fr[._]?|Sor|San|Santa|Dr[._]?", w)]
+    for k, w in enumerate(parts[:-1]):
+        if k and w.lower() in ("de", "del"):           # Francisco de Osuna -> Osuna
+            rest = [x for x in parts[k + 1:] if x.lower() not in ("la", "las", "los", "el")]
+            return rest[0] if len(rest) == 1 and k == 1 else ""
+        if k == 1 and w.lower() in ("van", "von", "le", "la", "du", "di", "della", "ter", "mac"):
+            return " ".join(parts[k:]) if len(parts) == 3 else ""
+    if len(parts) == 1 and re.search(r"\b\w[._]", name):   # J. H. Elliott
+        return parts[0]
+    return parts[-1] if len(parts) == 2 else ""
+
+
+def person(a):
+    """One author or editor in BibLaTeX form."""
+    if a.get("family"):
+        return ", ".join(filter(None, (plain(a["family"]), plain(a.get("given")))))
+    return "{" + plain(a.get("name")) + "}" if a.get("name") else ""
+
+
+def language(title):
+    """Language of a non-English title, judged by its small words, or ""."""
+    words = title.lower().split()
+    score = {k: sum(w in v.split() for w in words) for k, v in {
+        "spanish": "el la los las del y en de un una por para con su al",
+        "french": "le la les des du et de un une dans sur au aux pour",
+        "german": "der die das und des dem den ein eine von zu zur im",
+        "italian": "il la gli di del della dei delle e nel un una per",
+        "portuguese": "o os as do da dos das e em no na um uma de"}.items()}
+    if any(w in "the of and in to for on an with from".split() and score["german"] < 2 for w in words):
+        return ""
+    best = sorted(score, key=score.get, reverse=True)
+    return best[0] if score[best[0]] > score[best[1]] else ""
+
+
+def from_crossref(m):
+    people = m.get("author") or m.get("editor") or []
+    date = m.get("published-print") or m.get("issued") or {}
+    year = ((date.get("date-parts") or [[None]])[0] or [None])[0]
+    title, kind = plain((m.get("title") or [""])[0]), m.get("type") or ""
+    sub = plain((m.get("subtitle") or [""])[0])
+    full = f"{title}: {sub}" if sub and fold(sub) not in fold(title) else title
+    names = lambda k: " and ".join(filter(None, map(person, m.get(k) or [])))
+    inside = [plain(c) for c in m.get("container-title") or [""]]
+    article = kind == "journal-article"
+    return {"title": title, "year": year, "type": kind,
+            "family": plain(people[0].get("family")) if people else "",
+            "fields": {"author": names("author"), "editor": names("editor"), "title": full,
+                       "journaltitle": inside[0] if article else "",
+                       "booktitle": "" if article or kind in BOOKS else inside[-1],
+                       "volume": m.get("volume"), "number": m.get("issue"),
+                       "pages": (m.get("page") or "").replace("-", "--"), "date": year,
+                       "publisher": "" if article else plain(m.get("publisher")),
+                       "location": "" if article else plain(m.get("publisher-location")),
+                       "isbn": (m.get("ISBN") or [""])[0] if kind in BOOKS else "",
+                       "doi": m.get("DOI"), "langid": language(full)}}
+
+
+memory = {}
+
+
+def remembered(f):
+    """Keep each lookup for 30 days, so that later runs are quick."""
+    def wrapped(arg):
+        k = f"{f.__name__} {arg}"
+        if k not in memory or time.time() - memory[k][0] > 30 * 86400:
+            memory[k] = [time.time(), f(arg)]
+        return memory[k][1]
+    return wrapped
+
+
+@remembered
+def by_doi(doi):
+    r = get("https://api.crossref.org/works/" + urllib.parse.quote(doi, safe=""))
+    return from_crossref(r["message"]) if r else None
+
+
+@remembered
+def by_isbn(isbn):
+    r = get(f"https://api.crossref.org/works?filter=isbn:{isbn}&rows=20")
+    for m in (r or {}).get("message", {}).get("items", []):
+        if m.get("type") in BOOKS:
+            return from_crossref(m)
+    r = get(f"https://openlibrary.org/api/books?bibkeys=ISBN:{isbn}&format=json&jscmd=data")
+    for b in (r or {}).values():
+        years = re.findall(r"\b(?:1[4-9]|20)\d\d\b", b.get("publish_date", ""))
+        who = (b.get("authors") or [{}])[0].get("name", "")
+        title, sub = plain(b.get("title")), plain(b.get("subtitle"))
+        full = f"{title}: {sub}" if sub else title
+        names = []
+        for a in b.get("authors") or []:
+            last = surname(plain(a.get("name")))
+            names.append(f"{last}, {plain(a['name'])[:-len(last)].strip()}"
+                         if last and plain(a["name"]).endswith(last) else plain(a.get("name")))
+        first = lambda k: plain((b.get(k) or [{}])[0].get("name"))
+        year = int(years[0]) if years else None
+        return {"title": title, "year": year, "family": surname(plain(who)), "type": "book",
+                "fields": {"author": " and ".join(names), "title": full, "date": year,
+                           "publisher": first("publishers"), "location": first("publish_places"),
+                           "isbn": isbn, "langid": language(full)}}
+    return None
+
+
+@remembered
+def by_title(words):
+    r = get("https://api.crossref.org/works?" + urllib.parse.urlencode({
+        "query.bibliographic": words, "rows": 5,
+        "select": "DOI,type,title,subtitle,author,editor,issued,published-print,container-title,"
+                  "volume,issue,page,publisher,publisher-location,ISBN"}))
+    time.sleep(0.3)
+    return [from_crossref(m) for m in (r or {}).get("message", {}).get("items", [])]
+
+
+def published(opening):
+    """Signs of a publication, so that private papers are not looked up."""
+    return bool(re.search(r"\b(university press|issn|isbn|all rights reserved|published by|copyright"
+                          r"|editorial|ediciones|editores|verlag|edizioni|editions|presses"
+                          r"|journal|review|quarterly|revista|bulletin|boletin|anales|zeitschrift|rivista|revue"
+                          r"|vol|volume|volumen|tomo|jstor|project muse)\b", opening))
+
+
+def title_guesses(p, info):
+    """Likely titles: the largest type on the first pages, the PDF's own title, the file name."""
+    guesses = []
+    xml = run("pdftohtml", "-xml", "-i", "-l", "2", "-stdout", str(p))
+    size = {i: int(n) for i, n in re.findall(r'<fontspec id="(\d+)" size="(\d+)"', xml)}
+    for page in re.split(r"<page ", xml)[1:]:
+        rows = [(size.get(i, 0), plain(t)) for i, t in re.findall(r'<text [^>]*font="(\d+)">(.*?)</text>', page, re.S)]
+        rows = [(n, t) for n, t in rows if re.search(r"[^\W\d_]{3}", t)]
+        sizes = {n for n, _ in rows}
+        if len(sizes) > 1:
+            guesses.append(" ".join(t for n, t in rows if n == max(sizes)))
+    m = re.search(r"^Title:[ \t]+(.+)$", info, re.M)
+    if m and not re.search(r"microsoft word|untitled|\.(docx?|indd|pdf|qxd|tex)\b", m[1], re.I):
+        guesses.append(m[1])
+    guesses.append(re.sub(r"[_+.]|\(\d+\)", " ", p.stem))
+    out = []
+    for g in guesses:
+        g = " ".join(re.findall(r"[^\W\d_][\w'\u2019-]*|\b(?:1[4-9]|20)\d\d\b", g)[:12])
+        if len(re.findall(r"[^\W\d_]{3,}", g)) >= 3 and g.lower() not in [o.lower() for o in out]:
+            out.append(g)
+    return out[:3]
+
+
+def agrees(rec, pages, opening):
+    """More evidence than title and author, for records found by searching."""
+    title, f = fold(rec["title"]), rec["fields"]
+    if len(title.split()) < 3 or len(title) < 14:
+        return False
+    year = printed(str(rec["year"]), opening)
+    if rec["type"] in BOOKS:
+        return year and pages >= 60
+    m = re.fullmatch(r"(\d+)--(\d+)", f["pages"])
+    n = int(m[2]) - int(m[1]) + 1 if m else 0
+    where = fold(f["journaltitle"] or f["booktitle"])
+    return year + printed(where, opening) + (3 <= n <= pages <= n + 2) >= 2
+
+
+def from_name(p):
+    """Record for a book whose file name gives title, author, year and ISBN, else None."""
+    stem = unicodedata.normalize("NFC", p.stem)
+    if not re.search(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", stem):
+        return None
+    isbn = next(iter(isbns_in(stem) or isbns_in("ISBN " + " ISBN ".join(re.split(r" --? ", stem)))), "")
+    parts = [x.strip() for x in stem.split(" -- ")]
+    name = title = ""
+    if len(parts) > 3:
+        title = re.sub(r"\s*\([^()]*$|\s*\([^()]*\)$", "", parts[0])
+        title = re.sub(r"\s*_ ", ": ", title).strip(" :_")
+        name = re.sub(r"^(by|por|de|di|von)\s+", "", re.split(r"[;&]", parts[1])[0].strip(), flags=re.I)
+        name = re.sub(r",?\s*(ca\. ?)?\d{4}\??\s*-?\s*(\d{4})?\??.*$", "", name).strip(" ,_")
+    bits = [b.strip() for b in name.split(",")]
+    if len(bits) == 2 and len(bits[0].split()) <= 3 and len(bits[1].split()) <= 4:
+        family = bits[0]
+        given = bits[1].replace("_", ".")
+    elif len(bits) == 1:
+        family = surname(name)
+        given = name[:-len(family)].replace("_", ".").strip() if family and name.endswith(family) else ""
+    else:
+        family = given = ""
+    years = [int(y) for x in parts[2:] if not re.fullmatch(r"[\dXx]{10,13}|[0-9a-f]{32}", x)
+             for y in re.findall(r"(?<!\d)(1[4-9]\d\d|20[0-3]\d)(?![\d-])", x)]
+    year = years[-1] if len(set(years)) == 1 else None
+    found = by_isbn(isbn) if isbn else None
+    if found:
+        whole = fold(stem)
+        first = [w for w in fold(found["title"]).split() if w not in SMALL][:2]
+        if not (first and all(printed(w, whole) for w in first)):
+            found = None
+    if family and year and fold(title):
+        rec = {"title": title, "year": year, "family": family, "type": "book",
+               "fields": {"author": f"{family}, {given}" if given else family, "title": title, "date": year,
+                          "publisher": "", "location": "", "isbn": isbn, "langid": language(title)}}
+        if found and fold(family) == fold(found["family"] or family):
+            rec["title"] = found["title"]
+            for k in ("title", "langid", "publisher", "location", "author", "editor"):
+                if found["fields"].get(k):
+                    rec["fields"][k] = found["fields"][k]
+        return rec
+    if found and found["family"] and found["year"] and printed(fold(found["family"]), fold(stem)):
+        return found
+    return False
+
+
+def dois_in(text):
+    found = []
+    for raw in re.findall(r"\b10\.\d{4,9}/[^\s\"<>|{}]+", text):
+        doi = raw.rstrip(".,;:'\u201d\u2019")
+        while doi.endswith((")", "]")) and doi.count("(") + doi.count("[") < doi.count(")") + doi.count("]"):
+            doi = doi[:-1].rstrip(".,;")
+        found.append(doi.lower())
+    found += ["10.2307/" + n for n in re.findall(r"jstor\.org/stable/(?:pdf/)?(\d+)\b(?!\.)", text)]
+    return list(dict.fromkeys(found))
+
+
+def isbns_in(text):
+    found = []
+    for raw in re.findall(r"\b97[89](?:[-\u2010-\u2013 ]?\d){10}\b", text):
+        n = re.sub(r"\D", "", raw)
+        if sum(int(c) * (1, 3)[i % 2] for i, c in enumerate(n)) % 10 == 0:
+            found.append(n)
+    for raw in re.findall(r"ISBN(?:-10)?:?\s*((?:\d[- ]?){9}[\dXx])\b(?![- ]?\d)", text):
+        n = re.sub(r"[- ]", "", raw).upper()
+        if sum((10 - i) * (10 if c == "X" else int(c)) for i, c in enumerate(n)) % 11 == 0:
+            found.append(n)
+    return list(dict.fromkeys(found))
+
+
+def identify(p, search=False):
+    """(record, "") when the PDF is obvious, else (None, reason)."""
+    info = run("pdfinfo", str(p))
+    m = re.search(r"^Pages:\s+(\d+)", info, re.M)
+    if not m:
+        return None, "could not be opened"
+    pages = int(m[1])
+    named = from_name(p) if pages >= 60 else None
+    if named:
+        return named, ""
+    sheets = run("pdftotext", "-l", "10", str(p), "-").split("\f")
+    front, opening = "\n".join(sheets[:2]), fold("\n".join(sheets))
+    if len(opening) < 100:
+        return None, "no readable text (a scan)"
+    # Titles sit near the top of a page; footnotes citing other works do not.
+    tops = [fold(s[:1800]) for s in sheets[:2]]
+
+    def fits(rec, places):
+        title = " ".join(fold(rec["title"]).split()[:8])
+        return (rec["year"] and rec["family"] and len(title) > 3
+                and any(printed(title, t) for t in places)
+                and printed(fold(rec["family"]), opening))
+
+    ids = dois_in(info + run("pdfinfo", "-meta", str(p)) + "\n" + front)[:4]
+    hits = {}
+    for doi in ids:
+        rec = by_doi(doi)
+        if not rec:
+            continue
+        if rec["type"] in BOOKS:
+            if pages >= 60 and fits(rec, [opening]):
+                hits[doi] = rec
+        elif rec["type"] in ("journal-article", "book-chapter", "book-section",
+                             "proceedings-article", "reference-entry"):
+            if pages <= 150 and fits(rec, tops):
+                hits[doi] = rec
+    if not hits and pages >= 60:
+        numbers = isbns_in("\n".join(sheets))[:4]
+        ids += numbers
+        for isbn in numbers:
+            rec = by_isbn(isbn)
+            if rec and fits(rec, [opening]) and printed(str(rec["year"]), opening):
+                hits[isbn] = rec
+                break
+    looked = not hits and search and pages >= 4 and published(opening)
+    if looked:
+        for words in title_guesses(p, info):
+            for rec in by_title(words):
+                book = rec["type"] in BOOKS
+                if ((book or rec["type"] in ENTRY) and (book or pages <= 150)
+                        and fits(rec, [fold("\n".join(sheets[:6]))] if book else tops)
+                        and printed(fold(rec["family"]), fold(front if not book else "\n".join(sheets[:6])))
+                        and agrees(rec, pages, opening)):
+                    hits[words + str(rec["fields"]["doi"])] = rec
+            if hits:
+                break
+    if not hits and looked:
+        return None, "looked up by title, no sure match"
+    if not hits:
+        return None, ("record missing, or it does not match the pages" if ids
+                      else "no DOI, JSTOR link or ISBN")
+    if len({key(r) for r in hits.values()}) > 1:
+        return None, "could be more than one work"
+    return next(iter(hits.values())), ""
+
+
+def key(rec, extra=0):
+    words = [w for w in fold(rec["title"]).split() if w not in SMALL] or fold(rec["title"]).split()
+    return fold(rec["family"]).replace(" ", "") + str(rec["year"]) + "-".join(words[:2 + extra])
+
+
+def entry(name, rec):
+    lines = [f"@{ENTRY.get(rec['type'], 'book')}{{{name},"]
+    for field, value in rec["fields"].items():
+        if value:
+            value = str(value)
+            if value.count("{") != value.count("}"):
+                value = re.sub("[{}]", "", value)
+            if field not in ("doi", "isbn"):
+                value = re.sub(r"(?<!\\)([&%$#_])", r"\\\1", value)
+            lines.append(f"  {field:<12} = {{{value}}},")
+    lines.append(f"  {'file':<12} = {{:{name}.pdf:PDF}},")
+    return "\n".join(lines) + "\n}\n\n"
+
+
+def undo():
+    if not LOG.exists():
+        sys.exit("There is no earlier run to undo.")
+    back, bib = 0, BIB.read_text(encoding="utf-8") if BIB.exists() else ""
+    for old, new, *text in json.loads(LOG.read_text()):
+        if os.path.exists(new) and not os.path.lexists(old):
+            shutil.move(new, old)
+            back += 1
+            if text and text[0] in bib:
+                bib = bib.replace(text[0], "", 1)
+            elif text:
+                print("Entry not found or edited, so not removed:", Path(new).stem)
+        else:
+            print("Left as it is:", os.path.basename(new))
+    if BIB.exists():
+        BIB.write_text(bib, encoding="utf-8")
+        if not bib.strip():
+            BIB.unlink()
+    LOG.unlink()
+    print(f"Put back: {back}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("folder", nargs="?", default="~/Downloads")
+    ap.add_argument("-n", type=int, metavar="N", help="look at only N PDFs")
+    ap.add_argument("--undo", action="store_true", help="reverse the last run")
+    ap.add_argument("--search", action="store_true", help="also look up PDFs by title")
+    args = ap.parse_args()
+    if args.undo:
+        return undo()
+    for tool in ("pdfinfo", "pdftotext"):
+        if not shutil.which(tool):
+            sys.exit("This needs poppler-utils: sudo apt install poppler-utils")
+    d = Path(args.folder).expanduser().resolve()
+    if not d.is_dir():
+        sys.exit(f"Not a folder: {d}")
+    pdfs = [p for p in d.iterdir() if p.suffix.lower() == ".pdf" and p.is_file()
+            and not p.is_symlink()]
+    pdfs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    pdfs = pdfs[:args.n]
+    print(f"Looking at {len(pdfs)} PDFs in {d}")
+
+    try:
+        memory.update(json.loads(CACHE.read_text()))
+    except (OSError, ValueError):
+        pass
+    plan, skipped, left = [], Counter(), []
+
+    def skip(why):
+        skipped[why] += 1
+        left.append(f"{why}\t{p.name}\n")
+
+    bib = BIB.read_text(encoding="utf-8") if BIB.exists() else ""
+    taken = {p.stem.lower() for p in DEST.glob("*.pdf")} | set(re.findall(r"(?m)^@\w+\{([^,\s]+),", bib))
+    for i, p in enumerate(pdfs, 1):
+        if sys.stderr.isatty():
+            print(f"\r\033[K{i} of {len(pdfs)}, {len(plan)} recognized", end="", file=sys.stderr, flush=True)
+        try:
+            rec, why = identify(p, args.search)
+        except KeyboardInterrupt:
+            print(f"\nStopped at PDF {i} of {len(pdfs)}.")
+            break
+        except Offline as err:
+            print(f"\n{err} is not answering, so I stopped at PDF {i}.")
+            break
+        if not rec:
+            skip(why)
+            continue
+        mark = str(rec["fields"].get("doi") or rec["fields"].get("isbn") or "").lower()
+        if any(key(rec, 2) == key(r, 2) for _, _, r in plan):
+            skip("same work as another PDF in this list")
+            continue
+        if mark and f"{{{mark}}}" in bib.lower():
+            skip("same work as one already in to-library")
+            continue
+        for extra in (0, 1):
+            name = key(rec, extra)
+            if name not in taken:
+                taken.add(name)
+                plan.append((p, DEST / f"{name}.pdf", rec))
+                break
+        else:
+            skip("another work already has that name")
+    if sys.stderr.isatty():
+        print("\r\033[K", end="", file=sys.stderr, flush=True)
+
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    CACHE.write_text(json.dumps(memory))
+    DEST.mkdir(parents=True, exist_ok=True)
+    LEFT.write_text("reason\tfile\n" + "".join(sorted(left)), encoding="utf-8", errors="backslashreplace")
+
+    for p, new, rec in plan:
+        print(f"\n  {p.name}\n    -> {new.name}\n       {rec['family']}, {rec['title']}, {rec['year']}")
+    print(f"\nLeft as they are: {sum(skipped.values())}")
+    for why, n in skipped.most_common():
+        print(f"  {n:5}  {why}")
+    if not plan:
+        return print("\nNothing to file.")
+    if input(f"\nRename {len(plan)} files and move them to {DEST}? [y/N] ").strip().lower() != "y":
+        return print("Nothing changed.")
+    DEST.mkdir(parents=True, exist_ok=True)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    done = []
+    for p, new, rec in plan:
+        if p.exists() and not os.path.lexists(new):
+            text = entry(new.stem, rec)
+            shutil.move(str(p), str(new))
+            with BIB.open("a", encoding="utf-8") as f:
+                f.write(text)
+            done.append([str(p), str(new), text])
+            LOG.write_text(json.dumps(done))
+    print(f"Filed: {len(done)}. Entries are in {BIB}\nTo go back: bibname --undo")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("\nStopped.")
