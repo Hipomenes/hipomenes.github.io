@@ -1,3 +1,12 @@
+/* EB Garamond Medium with its real small capitals.
+   The Google Fonts version leaves them out and browsers imitate them. */
+@font-face {
+    font-family: 'EB Garamond Caps';
+    src: url('/public/fonts/eb-garamond-medium-caps.woff') format('woff');
+    font-weight: 500;
+    font-display: swap;
+}
+
 html *
 {
     font-family: 'EB Garamond', serif;
@@ -78,6 +87,7 @@ h4:not([class]),
 html th,
 html strong,
 html b {
+    font-family: 'EB Garamond Caps', 'EB Garamond', serif;
     font-weight: 500;
     font-variant-caps: all-small-caps;
     letter-spacing: .05em;
@@ -98,6 +108,15 @@ h4:not([class]) {
 html strong,
 html b {
     letter-spacing: .03em;
+}
+
+/* Links and italics inside headings follow the heading */
+h1:not([class]) :is(a, em, i),
+h2:not([class]) :is(a, em, i),
+h3:not([class]) :is(a, em, i),
+h4:not([class]) :is(a, em, i),
+html strong :is(a, em, i) {
+    font-family: inherit;
 }
 
 /* Code keeps its own capitals */
