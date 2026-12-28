@@ -1,4 +1,4 @@
-/* Code: typeface, blocks, and Rouge syntax colors (light theme) */
+/* Code: typeface, blocks, and Rouge syntax colors (Gruvbox Dark) */
 
 code, kbd, samp, pre, .code,
 pre *, code * {
@@ -6,22 +6,30 @@ pre *, code * {
     font-size: 0.85em;
 }
 
-/* Inline code */
+/* Inline code: Gruvbox Dark */
 :not(pre) > code {
-    background-color: #fcecef;
+    background-color: #3c3836;
+    color: #ebdbb2;
     border-radius: 3px;
     padding: 0.1em 0.3em;
 }
 
-/* Code blocks */
+/* Linked code turns yellow on hover, like other links */
+a:hover > code,
+a:focus > code {
+    background-color: #ffde37;
+    color: #282828;
+}
+
+/* Code blocks: Gruvbox Dark */
 pre, .highlight pre {
-    background-color: #fdf2f4;
-    border: 1px solid #f2d4da;
+    background-color: #282828;
+    border: 0;
     border-radius: 4px;
     padding: 0.9em 1.1em;
     overflow-x: auto;
     line-height: 1.5;
-    color: #2b2b2b;
+    color: #ebdbb2;
 }
 
 pre code, pre code * {
@@ -38,29 +46,40 @@ div.highlighter-rouge, figure.highlight {
     margin: 1em 0;
 }
 
-/* Rouge token colors */
+/* Rouge token colors: Gruvbox Dark */
+
+/* comments: grey (one step lighter than the standard #928374, to be readable) */
 .highlight .c, .highlight .ch, .highlight .cd, .highlight .cm,
-.highlight .cp, .highlight .cpf, .highlight .c1, .highlight .cs { color: #8a8578; font-style: italic; }
+.highlight .cp, .highlight .cpf, .highlight .c1, .highlight .cs { color: #a89984; font-style: italic; }
 
+/* keywords: red */
 .highlight .k, .highlight .kc, .highlight .kd, .highlight .kn,
-.highlight .kp, .highlight .kr, .highlight .kt { color: #8f3f71; font-weight: 600; }
+.highlight .kp, .highlight .kr, .highlight .kt { color: #fb4934; }
 
+/* strings: green */
 .highlight .s, .highlight .sa, .highlight .sb, .highlight .sc, .highlight .dl,
-.highlight .sd, .highlight .s2, .highlight .se, .highlight .sh, .highlight .si,
-.highlight .sx, .highlight .sr, .highlight .s1, .highlight .ss { color: #3d7a3a; }
+.highlight .sd, .highlight .s2, .highlight .sh, .highlight .si,
+.highlight .sx, .highlight .sr, .highlight .s1, .highlight .ss { color: #b8bb26; }
+.highlight .se { color: #fe8019; }
 
+/* numbers and constants: purple */
 .highlight .m, .highlight .mb, .highlight .mf, .highlight .mh,
-.highlight .mi, .highlight .il, .highlight .mo { color: #b0562c; }
+.highlight .mi, .highlight .il, .highlight .mo, .highlight .no { color: #d3869b; }
 
-.highlight .nb, .highlight .bp { color: #1f6f8b; }
-.highlight .nf, .highlight .fm { color: #1f6f8b; font-weight: 600; }
-.highlight .nv, .highlight .vc, .highlight .vg, .highlight .vi, .highlight .vm { color: #a3442d; }
-.highlight .na, .highlight .nt { color: #1f6f8b; }
-.highlight .nc, .highlight .nn, .highlight .no { color: #6b4f9e; }
+/* commands, built-ins and classes: yellow */
+.highlight .nb, .highlight .bp, .highlight .nc, .highlight .nn { color: #fabd2f; }
 
-.highlight .o, .highlight .ow, .highlight .p { color: #5c5a54; }
-.highlight .gd { color: #a3442d; }
-.highlight .gi { color: #3d7a3a; }
+/* functions, options and tags: aqua */
+.highlight .nf, .highlight .fm, .highlight .na, .highlight .nt { color: #8ec07c; }
+
+/* variables: blue */
+.highlight .nv, .highlight .vc, .highlight .vg, .highlight .vi, .highlight .vm { color: #83a598; }
+
+/* operators and punctuation: plain text color */
+.highlight .o, .highlight .ow, .highlight .p { color: #ebdbb2; }
+
+.highlight .gd { color: #fb4934; }
+.highlight .gi { color: #b8bb26; }
 .highlight .ge { font-style: italic; }
 .highlight .gs { font-weight: 600; }
 .highlight .err { color: inherit; background: none; }

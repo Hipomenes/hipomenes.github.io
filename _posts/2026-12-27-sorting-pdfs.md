@@ -70,7 +70,7 @@ It can also name a book from its file name, when that name includes the author, 
 
 Some usages: 
 
-```
+```bash
 bibname
 bibname ~/some/folder
 bibname -n 30
@@ -109,7 +109,7 @@ o preview         z undo            q quit
 
 And here are some options: 
 
-```
+```bash
 pdfsort
 pdfsort --new
 pdfsort ~/some/folder
@@ -162,13 +162,13 @@ The three programs are here: [`pdfrepeats`]({{"/assets/pdf-programs/pdfrepeats" 
 They need Python 3, `poppler-utils`, and, for the previews, Zathura.
 On Ubuntu or Debian:
 
-```
+```bash
 sudo apt install poppler-utils zathura
 ```
 
 Download the three files, then copy them to `~/.local/bin`:
 
-```
+```bash
 mkdir -p ~/.local/bin
 install -m 755 pdfrepeats bibname pdfsort ~/.local/bin/
 ```
