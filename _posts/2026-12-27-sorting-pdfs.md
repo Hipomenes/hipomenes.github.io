@@ -6,24 +6,26 @@ published: true
 title: "Three Small Programs for Sorting PDFs"
 ---
 
-My Downloads folder had thousands of PDFs in it.
-Articles, scanned books, syllabi, forms, drafts, and several copies of the same file were all mixed together.
+My Downloads folder holds thousands of PDFs at any give time.
+Articles, scanned books, syllabi, forms, drafts, and a million copies of the same documents.
 
 This post describes three terminal programs for clearing a folder like that: `pdfrepeats`, `bibname`, and `pdfsort`.
-I made them with Claude, through successive rounds of edits and extensions.
-They run on the Linux terminal.
+I created this Python programs using Claude, through successive rounds of edits and extensions.
+They are somewhat tailored to my needs, but then again my filing system is so simple that it should work for anyone, and the directory structure can be easily adapted.
+The three programs run on the (Linux) terminal.
 
 ## Rationale
 
-I keep my research library as simple as I can: one directory of PDFs and one BibLaTeX file.
-There are no subfolders by author, topic, or project.
-Every work has an entry in the `.bib` file, and its PDF has the same name as the entry's bibkey.
+I keep my research library as simple as possible: one directory with all my PDFs and one BibLaTeX file.
+There are no subfolders by author, year, or project. Just one single big folder and single big bibliographic file in a basic text format created that has been around since 1985 (I'm a firm believer in the **One Big Text File** philosophy. 
+Every article, book or dissertation has an entry in the `.bib` file, and its PDF has the same name as the entry's **bibkey**.
 This makes files very easy to find, and in Vim I have a custom key that opens the PDF for the bibkey under the cursor.
-I write in Markdown, and Pandoc uses the same bibkeys to produce the notes and bibliography.
+I write everything in Markdown, and `pandoc` uses the bibkeys to produce the notes and bibliography.
 
-I used to use Zotero, then JabRef, and now I find that working directly with the BibTeX file is the most minimalist and efficient way.
-The slow part is getting a file from Downloads into that library.
-Each PDF has to be opened, recognized, named, and given an entry, and many of them turn out not to be research at all.
+Long time ago I used to use Zotero (after the calamitous demise of Sente) then JabRef, which has the advantange of handling BibLaTeX natively. 
+These days I rarely use bibliographic reference software, as I find that working appending chunks of text to a BibLaTeX file is easy enough.
+The slow part is renaming PDFs and moving them from Downloads into that library.
+Each PDF has to be opened, recognized, named, and given an entry.
 
 The three programs split up that work:
 
@@ -31,16 +33,12 @@ The three programs split up that work:
 2. `bibname` names the articles and books it can identify with certainty.
 3. `pdfsort` shows me everything else, one PDF at a time, and I decide with a single key.
 
-They share a few rules:
-
-- `pdfrepeats` and `bibname` show a list first and change nothing until I type `y`.
-- Discarded files go to the Trash, so they can be restored.
-- When a program is not sure about a file, it leaves the file where it is.
-- The results are ordinary PDFs, ordinary folders, and `.bib` files that any reference manager can open.
+But first let me describe some basic principles.
 
 ## The bibkeys
 
-A bibkey has the author's last name, the year, and the first two significant words of the title, joined by a hyphen:
+A bibkey in unique code assigned to every bibliographic entry. I follow a naming scheme that provides enough information for me to get a sense of what the key is about, and is cogent enough to work as the associated PDF file name. *Dos pájaros de un tiro*.  
+My bibkeys use the author's last name, the year of publication, and the first two significant words of the title, joined by a hyphen:
 
 ```
 townsend2003burying-white
@@ -48,33 +46,29 @@ townsend2003burying-white
 
 This is Camilla Townsend's article "Burying the White Gods: New Perspectives on the Conquest of Mexico."
 Articles and prepositions are skipped, and accents are dropped.
-The PDF is called `townsend2003burying-white.pdf`.
+The associated PDF is called `townsend2003burying-white.pdf`, so when I'm writing in Vim and I invoke the bibkey in a reference, I can also open the file with a keyboard shortcut. 
 
-## `pdfrepeats`
+## Deleting repeated files
 
-`pdfrepeats` looks through a folder and its subfolders for two kinds of repeated files.
+At any give time, 30% of the PDFs files in my Downloads folder are repeated files I've downloaded, or multiple versions of the same document. 
+`pdfrepeats` looks through a folder (and subfolders, even though I rarely use these) for two kinds of repeated files.
 
 - **Identical copies** have exactly the same contents, whatever they are called.
 - **Older versions** have the same name apart from an ending such as `-1`, `(1)`, or `copy`, and nearly the same opening pages.
 
-It keeps the newest file of each group.
-Each kind has its own list and its own confirmation.
+It keeps only newest file of each group. 
 
-```
-pdfrepeats
-pdfrepeats ~/some/folder
-```
-
-Without a folder, it works on Downloads.
-
-It leaves a file alone if it has more pages than the newest version, if it is a scan with no text to compare, or if it finds highlights or notes in it.
+The program leaves a file alone if it has more pages than the newest version, if it is a scan with no text to compare, or if it finds highlights or notes in it.
 It cannot detect every kind of highlighting, so the second list is worth reading closely.
 
-## `bibname`
+## Batch file renaming
 
-`bibname` looks for a DOI, a JSTOR link, or an ISBN in each PDF, and asks Crossref or Open Library for the matching record.
+This works mostly for articles and books downloaded from online databases, journals, etc.  
+The program `bibname` looks for a DOI, a JSTOR link, or an ISBN in each PDF, and asks Crossref or Open Library for the matching record.
 It accepts the record only if the title and the author are also printed in the opening pages.
 It can also name a book from its file name, when that name includes the author, title, year, and ISBN.
+
+Some usages: 
 
 ```
 bibname
@@ -86,19 +80,15 @@ bibname --undo
 - `-n 30` looks at only 30 PDFs, which is a good way to try it.
 - `--undo` reverses the last run.
 
-The PDFs it names go to `~/Downloads/to-library`.
-Their entries are added to `new-entries.bib` in the same folder, ready to import into JabRef or another reference manager.
+The PDFs it renames go to `~/Downloads/to-library`, while the bibliographic entries are added to `new-entries.bib` in the same folder. Only the DOI or ISBN is sent online, never the PDF.
 
-Only the DOI or ISBN is sent online, never the PDF.
+This nifty little program recognized roughly a tenth of my files, which is not bad. 
+Most of the rest had no identifier (the were poor scans or old publications). For those cases I created `pdfsort`.
 
-It recognized roughly a tenth of my files.
-Most of the rest had no identifier, and many were not publications.
-Those are for `pdfsort`.
-
-## `pdfsort`
+## The Swiss Army Knife of PDF Sorting
 
 `pdfsort` goes through a folder one PDF at a time.
-The first two pages open side by side in Zathura, and the terminal shows the file name, the number of pages, and the first lines of text.
+The first two pages open side by side in Zathura, a minimalist PDF viewer, and the terminal shows the file name, the number of pages, and the first lines of text. It looks like this:
 
 ```
 ######........................  12 of 60
@@ -116,6 +106,8 @@ o preview         z undo            q quit
 | .__/\__,_|_| /__/\___/_|   \__|
 |_|    one PDF at a time
 ```
+
+And here are some options: 
 
 ```
 pdfsort
@@ -153,8 +145,8 @@ They are saved in their own file, `pdfsort-entries.bib`.
 
 ### Google Books
 
-I have many nineteenth-century editions from Google Books.
-`pdfsort --google` shows only those.
+I have many early modern and nineteenth-century books that I downloaded over the years from Google Books, before the whole thing when under thanks to AI bots. 
+`pdfsort --google` focuses only those.
 Most of these PDFs have the title and author stored inside, so the program fills them in.
 The preview opens at page 5, past Google's notice and near the title page, where I can check the year.
 The program also asks for the volume and adds it to the key:
@@ -185,14 +177,15 @@ install -m 755 pdfrepeats bibname pdfsort ~/.local/bin/
 
 To use other folders instead of `teaching`, `academia`, and `personal`, change the names in the line that begins with `FOLDERS`, near the top of `pdfsort`.
 
-## The routine
+## A basic sorting routine
+
+This can be performed every now and then to keep things sorted and ready to be used in writing.
 
 1. Run `pdfrepeats` and confirm the lists.
-2. Run `bibname` and confirm the names.
+2. Run `bibname` to batch rename what can be batch renamed.
 3. Run `pdfsort` for as long as you like, and press `q` to stop.
-4. Import the two `.bib` files into your reference manager.
+4. Import the two `.bib` files into your reference manager or append to your general `.bib` file. 
 5. Move the PDFs from `to-library` to your library directory.
 6. Delete the two `.bib` files, so that nothing is imported twice.
 7. When you have time, search for `needsRevision` and complete those entries.
 
-Try them on a small folder first, and keep a backup of anything you can't replace.
