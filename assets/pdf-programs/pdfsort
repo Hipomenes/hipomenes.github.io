@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""pdfsort: go through the PDFs in a folder one at a time.
+
+  pdfsort            ~/Downloads, oldest first
+  pdfsort --new      newest first
+  pdfsort FOLDER     another folder
+  pdfsort --google   only Google Books scans, subfolders included; it skips
+                     to-library and files already named with a bibkey
+
+Each PDF opens in Zathura, first two pages side by side. Go back to the
+terminal and press one key:
+
+  d  Trash
+  r  file it under a bibkey, in ~/Downloads/to-library, with a BibLaTeX entry
+  k  keep for later: scholarship you don't want to type in now
+  t  teaching      a  academia      p  personal
+  s  skip, it stays where it is
+  o  open the preview again
+  z  undo the last move (not the Trash)
+  q  quit; the rest stays for next time
+
+While filling in an entry: Enter goes on, the Up arrow (or < and Enter) goes
+back one field, Ctrl+C returns to the PDF. What you typed is kept.
+Year: leave it empty if unknown, or type "ca. 1580" for an approximate one.
+
+For Google Books scans the title and author come from the file, the preview
+starts at page 5, past Google's notice, and it asks for the volume, which is
+added to the bibkey: clavijero1844historia-antigua-v1.
+For an editor instead of an author, write "(ed.)" after the name.
+
+Entries go into ~/Downloads/to-library/pdfsort-entries.bib and carry
+keywords = {needsRevision}, so you can search for the ones to complete.
+k goes to ~/Downloads/to-file; t, a and p go to ~/Documents.
+Nothing goes online. Needs bibname, poppler-utils and zathura.
+"""
+import argparse, datetime, os, re, readline, shutil, subprocess, sys, termios, tty
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HOME = Path.home()
+SORTED = HOME / "Documents"
+LATER = HOME / "Downloads" / "to-file"
+FOLDERS = {"t": SORTED / "teaching", "a": SORTED / "academia",
+           "p": SORTED / "personal", "k": LATER}
+KINDS = {"a": "journal-article", "b": "book", "c": "book-chapter", "d": "dissertation"}
+WHERE = {"a": ("Journal", "journaltitle"), "c": ("Book title", "booktitle"),
+         "d": ("University", "institution")}
+GOOGLE = set()
+EDITOR = re.compile(r"\s*\(?\beds?\.\)?\s*$", re.I)   # "(ed.)" after a name
+MARK = "needsRevision"   # the word to search for in the .bib file
+
+LOGO = r"""
+          _  __              _
+ _ __  __| |/ _|___ ___ _ _ | |_
+| '_ \/ _` |  _(_-</ _ \ '_||  _|
+| .__/\__,_|_| /__/\___/_|   \__|
+|_|    one PDF at a time
+""".strip("\n").splitlines()
+COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+
+def paint(code, text):
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+here = Path(__file__).resolve().parent / "bibname"
+if not here.exists():
+    sys.exit("pdfsort needs the bibname command in the same folder.")
+loader = SourceFileLoader("bibname", str(here))
+bn = module_from_spec(spec_from_loader("bibname", loader))
+loader.exec_module(bn)
+ENTRIES = bn.DEST / "pdfsort-entries.bib"   # bibname has its own, new-entries.bib
+bn.ENTRY["dissertation"] = "thesis"
+
+
+def unmangle(s):
+    """Repair accents that were stored wrongly, such as Ã© for é."""
+    for coding in ("latin-1", "cp1252"):
+        try:
+            return s.encode(coding).decode("utf-8")
+        except UnicodeError:
+            pass
+    return s
+
+
+def is_google(p, info):
+    return bool(re.search(r"^Producer:.*Google Books", info, re.M) or re.search(r"\d\d\w{4}goog$", p.stem))
+
+
+def google_notice(p):
+    """Google's notice on the first pages, for files that lost their labels."""
+    try:
+        text = subprocess.run(["pdftotext", "-l", "2", str(p), "-"], capture_output=True, timeout=10).stdout
+    except subprocess.TimeoutExpired:
+        return False
+    return bool(re.search(rb"books\.google\.com", text) and re.search(rb"digital|num.ri", text))
+
+
+def google_books(d):
+    """Google Books scans under d that still need a name."""
+    pdfs = [p for p in d.rglob("*") if p.suffix.lower() == ".pdf" and p.is_file() and not p.is_symlink()
+            and bn.DEST not in p.parents]
+    found, named = [], 0
+    for n, p in enumerate(pdfs, 1):
+        if sys.stdout.isatty():
+            print(f"\r{n} of {len(pdfs)}, {len(found)} Google books", end="", flush=True)
+        info = bn.run("pdfinfo", str(p))
+        m = re.search(r"^Pages:\s+(\d+)", info, re.M)
+        if m and (is_google(p, info) or int(m[1]) >= 30 and google_notice(p)):
+            GOOGLE.add(p)
+            if re.fullmatch(r"[a-z-]+(1[4-9]\d\d|20\d\d|nd-)[a-z0-9-]+", p.stem) and not p.stem.endswith("goog"):
+                named += 1
+            else:
+                found.append(p)
+    print(f"\n{len(found)} to name; {named} already have a bibkey name.")
+    return found
+
+
+def volume(text):
+    """Volume number as digits, from "2" or "II"; "" when empty, None when unclear."""
+    text = text.strip().lower()
+    if not text or text.isdigit():
+        return text.lstrip("0")
+    if not re.fullmatch(r"(x{0,3})(ix|iv|v?i{0,3})", text):
+        return None
+    n = [dict(i=1, v=5, x=10)[c] for c in text]
+    return str(sum(-a if a < b else a for a, b in zip(n, n[1:] + [0])))
+
+
+def clean(s):
+    """No control characters, so a PDF can't disturb the terminal."""
+    return "".join(c if c.isprintable() else " " for c in s)
+
+
+def one_key():
+    if not sys.stdin.isatty():
+        return (sys.stdin.readline() or "q")[:1].lower()
+    old = termios.tcgetattr(0)
+    try:
+        tty.setcbreak(0)
+        return os.read(0, 1).decode("utf-8", "replace").lower()
+    finally:
+        termios.tcsetattr(0, termios.TCSADRAIN, old)
+
+
+GNU = getattr(readline, "backend", "readline") == "readline"
+if GNU:   # the Up arrow keeps the line and goes back one field
+    for arrow in ("\\e[A", "\\eOA"):
+        readline.parse_and_bind(f'"{arrow}": "\\C-e <<\\C-m"')
+
+
+def ask(label, start=""):
+    """(text, went_back)"""
+    prompt = f"  {label:<12} "
+    if COLOR:
+        prompt = f"  \001\033[1;36m\002{label:<12}\001\033[0m\002 "
+    if GNU:
+        readline.set_startup_hook(lambda: readline.insert_text(start))
+    elif start:
+        prompt += f"[{start}] "
+    try:
+        got = input(prompt).strip()
+    finally:
+        readline.set_startup_hook()
+    if got.endswith("<"):
+        return got.rstrip("< ") or start, True
+    return (got if GNU else got or start), False
+
+
+def logo(used):
+    """The name tag on the last rows, if there is room below what is shown."""
+    size = shutil.get_terminal_size()
+    top = size.lines - len(LOGO)
+    if not sys.stdout.isatty() or used >= top or size.columns < 40:
+        return
+    print("\0337", end="")
+    for n, (row, code) in enumerate(zip(LOGO, ("95", "35", "35", "34", "36"))):
+        print(f"\033[{top + n + 1};2H{paint(code, row)}", end="")
+    print("\0338", end="", flush=True)
+
+
+class Preview:
+    def __init__(self):
+        self.proc = self.shown = None
+        self.conf = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / f"pdfsort-{os.getuid()}"
+        self.ok = bool(shutil.which("zathura"))
+        if self.ok:
+            self.conf.mkdir(mode=0o700, exist_ok=True)
+            own = HOME / ".config/zathura/zathurarc"
+            (self.conf / "zathurarc").write_text(
+                (f'include "{own}"\n' if own.exists() else "")
+                + "set pages-per-row 2\nset first-page-column 1:1\nset adjust-open best-fit\n")
+
+    def open(self, p, page=1):
+        self.close()
+        self.shown = p
+        if self.ok:
+            self.proc = subprocess.Popen(["zathura", "-c", str(self.conf), "-P", str(page), str(p)],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def close(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc.wait()
+        self.proc = self.shown = None
+
+
+def free(folder, name):
+    """A path in folder that is not taken."""
+    new, n = folder / name, 2
+    while os.path.lexists(new):
+        new, n = folder / f"{Path(name).stem}-{n}{Path(name).suffix}", n + 1
+    return new
+
+
+def add_entry(text):
+    with ENTRIES.open("a", encoding="utf-8") as f:
+        f.write(text)
+
+
+def read_year(text):
+    """(date field, year for the bibkey) or None when it can't be read."""
+    text = text.strip()
+    if not text or re.fullmatch(r"(n\.? ?d\.?|s\.? ?[df]\.?)", text, re.I):
+        return "", "nd-"
+    m = re.fullmatch(r"(c\.?|ca\.?|circa)?\s*(\d{4})\s*(\?|~)?", text, re.I)
+    if not m:
+        return None
+    return m[2] + ("~" if m[1] or m[3] else ""), m[2]
+
+
+def file_it(p, pages, info, draft, head):
+    """Fill in the entry field by field and file p; (new path, entry) or None."""
+    google0 = p in GOOGLE or is_google(p, info)
+    if not draft:
+        guesses = bn.title_guesses(p, info)
+        m = re.search(r"^Author:[ \t]+(.+)$", info, re.M)
+        front = bn.fold(bn.run("pdftotext", "-l", "3", str(p), "-"))
+        thesis = re.search(r"\b(dissertation|doctoral thesis|tesis (doctoral|que para)|these de doctorat)\b", front)
+        draft.update(seen=False, author=(m[1] if google0 else clean(m[1])).strip() if m else "", title=clean(guesses[0]) if guesses else "",
+                     year="", kind="d" if thesis and pages >= 40 else "b" if pages >= 60 else "a",
+                     where="", key="", auto="")
+    google = p in GOOGLE or is_google(p, info)
+    where = {**WHERE, "b": ("Volume", "volume")} if google else WHERE
+    if google and not draft["seen"]:
+        t = re.search(r"^Title:[ \t]+(\S.*)$", info, re.M)
+        draft["title"] = clean(unmangle(t[1])).strip(" .") if t else p.stem.replace("_", " ")
+        who = re.sub(r"\s*\([^)]*\)", "", unmangle(draft["author"]))
+        last = bn.surname(who)
+        if "," not in who and last and who.endswith(last):
+            who = f"{last}, {who[:-len(last)].strip()}"
+        draft.update(author=who, kind="b")
+        v = re.search(r"\b(?:vol(?:ume|umen)?|tomo|tome|band|bd|t)[. ]*(\d{1,2}|[ivx]+)\b",
+                      (draft["title"] + " " + p.stem).replace("_", " "), re.I)
+        draft["where"] = (volume(v[1]) or "") if v else ""
+    draft["seen"] = True
+    if sys.stdout.isatty():
+        print("\033[2J\033[H", end="")
+    print(head)
+    print(paint("2", "Enter: next   Up arrow or <: back one field   Ctrl+C: return to the PDF") + "\n")
+    logo(17)
+    fields, n, rec = ["author", "title", "year", "kind", "where", "key"], 0, {}
+    note = lambda text: print("  " + paint("33", text))
+    while n < len(fields):
+        f = fields[n]
+        if f == "where" and draft["kind"] not in where:
+            n += -1 if back else 1
+            continue
+        if f == "key":
+            first = EDITOR.sub("", draft["author"]).split(" and ")[0].strip()
+            family = first.split(",")[0].strip()
+            if "," not in first:
+                family = bn.surname(family) or family.split()[-1]
+            rec = {"title": draft["title"], "year": read_year(draft["year"])[1], "family": family,
+                   "type": KINDS[draft["kind"]]}
+            auto = bn.key(rec)
+            if draft["kind"] == "b" and google and draft["where"]:
+                auto += f"-v{draft['where']}"
+            if draft["key"] in ("", draft["auto"]):   # not edited by hand
+                draft["key"] = auto
+            draft["auto"] = auto
+        label = {"author": "Author", "title": "Title", "year": "Year", "key": "Bibkey",
+                 "kind": "Type", "where": where.get(draft["kind"], ("",))[0]}[f]
+        if f == "kind":
+            print(paint("2", "               a article   b book   c chapter   d dissertation"))
+        text, back = ask(label, draft[f])
+        if f == "kind":
+            text = text[-1:].lower() or draft["kind"]
+        if back:
+            if f != "kind" or text in KINDS:
+                draft[f] = text
+            if n == 0:
+                return None
+            n -= 1
+            continue
+        if f in ("author", "title") and not bn.fold(text):
+            note("This one is needed." if f == "title" else
+                 'This one is needed. For an editor, write it as "Valenzuela, Jesús (ed.)".')
+            continue
+        if f == "year" and read_year(text) is None:
+            note('Type 1580 or "ca. 1580", or leave it empty if unknown.')
+            continue
+        if f == "kind" and text not in KINDS:
+            note("Type a, b, c or d.")
+            continue
+        if f == "where" and where[draft["kind"]][1] == "volume":
+            if volume(text) is None:
+                note("Type a number, such as 2 or II, or leave it empty.")
+                continue
+            text = volume(text)
+        draft[f] = text
+        if f == "key":
+            bib = "".join(b.read_text(encoding="utf-8") for b in (bn.BIB, ENTRIES) if b.exists())
+            if not re.fullmatch(r"[\w-]+", text):
+                note("Letters, digits and hyphens only.")
+                continue
+            if (bn.DEST / f"{text}.pdf").exists() or f"{{{text}," in bib:
+                note("That key is already in to-library, so change it.")
+                continue
+        n += 1
+    role = "editor" if EDITOR.search(draft["author"]) else "author"
+    rec["fields"] = {role: EDITOR.sub("", draft["author"]).strip(), "title": draft["title"], "date": read_year(draft["year"])[0]}
+    if draft["kind"] in where:
+        rec["fields"][where[draft["kind"]][1]] = draft["where"]
+    if draft["kind"] == "d":
+        rec["fields"]["type"] = "phdthesis"
+    rec["fields"].update(langid=bn.language(draft["title"]), keywords=MARK)
+    text = bn.entry(draft["key"], rec)
+    bn.DEST.mkdir(parents=True, exist_ok=True)
+    new = bn.DEST / f"{draft['key']}.pdf"
+    shutil.move(str(p), str(new))
+    add_entry(text)
+    return new, text
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("folder", nargs="?", default="~/Downloads")
+    ap.add_argument("--new", action="store_true", help="newest first")
+    ap.add_argument("--google", action="store_true", help="only Google Books scans, subfolders included")
+    args = ap.parse_args()
+    d = Path(args.folder).expanduser().resolve()
+    if not d.is_dir():
+        sys.exit(f"Not a folder: {d}")
+    if not shutil.which("pdfinfo") or not shutil.which("gio"):
+        sys.exit("This needs poppler-utils (sudo apt install poppler-utils) and gio.")
+    pdfs = google_books(d) if args.google else [p for p in d.iterdir() if p.suffix.lower() == ".pdf" and p.is_file() and not p.is_symlink()]
+    pdfs.sort(key=lambda p: p.stat().st_mtime, reverse=args.new)
+    view, last, count, i, drafts = Preview(), None, {}, 0, {}
+    if not view.ok:
+        print("Zathura is not installed, so there are no previews (sudo apt install zathura).")
+    try:
+        while i < len(pdfs):
+            p = pdfs[i]
+            if not p.exists():
+                i += 1
+                continue
+            info = bn.run("pdfinfo", str(p))
+            m = re.search(r"^Pages:\s+(\d+)", info, re.M)
+            pages = int(m[1]) if m else 0
+            st = p.stat()
+            if sys.stdout.isatty():
+                print("\033[2J\033[H", end="")
+            size = shutil.get_terminal_size()
+            bar = 30 * (i + 1) // len(pdfs)
+            start = 5 if pages >= 10 and (p in GOOGLE or is_google(p, info)) else 1
+            head = (paint("35", "#" * bar) + paint("2", "." * (30 - bar)) + f"  {i + 1} of {len(pdfs)}\n\n"
+                    + paint("1;95", clean(p.name)) + "\n"
+                    + paint("36", f"{pages or '?'} pages, {st.st_size/1e6:.1f} MB, "
+                                  f"{datetime.date.fromtimestamp(st.st_mtime)}")
+                    + ("" if m else paint("31", "   cannot be opened: damaged or locked")) + "\n")
+            print(head)
+            text = bn.run("pdftotext", "-l", "2", str(p), "-")
+            lines = [x for x in (clean(x).strip()[:min(100, size.columns - 4)] for x in text.splitlines()) if x]
+            tall = 10 + len(p.name) // max(size.columns, 1)
+            lines = lines[:max(3, min(12, size.lines - tall - len(LOGO) - 1))]
+            print("\n".join("  " + x for x in lines) + "\n")
+            if m and view.shown != p:
+                view.open(p, start)
+            k = lambda key, word, code: paint("1;" + code, key) + " " + f"{word:<16}"
+            print(k("t", "teaching", "36") + k("a", "academia", "36") + k("p", "personal", "36") + k("d", "trash", "31"))
+            print(k("r", "bibkey", "32") + k("k", "keep for later", "32") + k("s", "skip", "33"))
+            print(k("o", "preview", "34") + k("z", "undo", "34") + k("q", "quit", "34"))
+            logo(tall + len(lines))
+            while True:
+                c = one_key()
+                if c == "q":
+                    return
+                if c == "o":
+                    view.open(p, start)
+                elif c == "z":
+                    if not last:
+                        print("Nothing to undo.")
+                        continue
+                    old, new, entry, was, c0 = last
+                    if new.exists() and not os.path.lexists(old):
+                        shutil.move(str(new), str(old))
+                        if entry and ENTRIES.exists():
+                            b = ENTRIES.read_text(encoding="utf-8")
+                            ENTRIES.write_text(b.replace(entry, "", 1), encoding="utf-8")
+                        count[c0] -= 1
+                        i, last = was, None
+                        break
+                    print("That file has moved since, so it can't be undone.")
+                elif c == "s":
+                    i += 1
+                    break
+                elif c == "d":
+                    view.close()
+                    subprocess.run(["gio", "trash", "--", str(p)])
+                    if p.exists():
+                        print("It could not be moved to the Trash.")
+                        continue
+                    count[c], last = count.get(c, 0) + 1, None
+                    i += 1
+                    break
+                elif c in FOLDERS and p.parent == FOLDERS[c]:   # already there
+                    i += 1
+                    break
+                elif c in FOLDERS:
+                    FOLDERS[c].mkdir(parents=True, exist_ok=True)
+                    new = free(FOLDERS[c], p.name)
+                    shutil.move(str(p), str(new))
+                    count[c], last = count.get(c, 0) + 1, (p, new, "", i, c)
+                    i += 1
+                    break
+                elif c == "r":
+                    try:
+                        done = file_it(p, pages, info, drafts.setdefault(p, {}), head)
+                    except (KeyboardInterrupt, EOFError):
+                        done = None
+                    if not done:
+                        break   # show the PDF again
+                    count[c], last = count.get(c, 0) + 1, (p, *done, i, c)
+                    i += 1
+                    break
+    except (KeyboardInterrupt, EOFError):
+        pass
+    finally:
+        view.close()
+        if sys.stdout.isatty():
+            print("\033[J", end="")
+        names = {"d": "Trash", "r": "to-library", "k": "to-file", "t": "teaching",
+                 "a": "academia", "p": "personal"}
+        done = ", ".join(f"{names[c]} {n}" for c, n in count.items() if n)
+        print(f"\nThis time: {done or 'nothing moved'}. Left: {sum(p.exists() for p in pdfs)}")
+
+
+if __name__ == "__main__":
+    main()

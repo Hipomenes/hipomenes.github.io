@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""pdfrepeats: clear repeated PDFs out of ~/Downloads, keeping the newest.
+
+  1. Identical copies: same contents, whatever the file names.
+  2. Older versions: same name apart from "-1", "(1)" or "copy", nearly the same
+     opening pages, and no more pages than the newest one.
+
+Each list is shown first; nothing goes to the Trash until you answer y.
+Anything uncertain is listed and left alone.
+
+Run it with no arguments, or name another folder:  pdfrepeats FOLDER
+Needs Python 3, and poppler-utils for the older versions.
+"""
+import datetime, hashlib, re, shutil, subprocess, sys
+from collections import defaultdict
+from difflib import SequenceMatcher
+from pathlib import Path
+
+if len(sys.argv) > 2 or sys.argv[1:] in (["-h"], ["--help"]):
+    sys.exit(__doc__.strip())
+d = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else Path.home() / "Downloads"
+if not d.is_dir():
+    sys.exit(f"Not a folder: {d}")
+
+
+def digest(p):
+    h = hashlib.blake2b()
+    with p.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.digest()
+
+
+def run(*cmd):
+    r = subprocess.run(cmd, capture_output=True)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+
+
+def pages(p):
+    m = re.search(r"^Pages:\s+(\d+)", run("pdfinfo", str(p)), re.M)
+    return int(m[1]) if m else 0
+
+
+def words(p):
+    return run("pdftotext", "-l", "3", str(p), "-").split()
+
+
+def marked(p):
+    """True if highlights or notes are visible in the file."""
+    return bool(re.search(rb"/Subtype\s*/(Highlight|Underline|Ink|StrikeOut|FreeText|Text)\b",
+                          p.read_bytes()))
+
+
+def base(p):
+    s = re.sub(r"(-\d{1,2}|\s*\(\d+\)|\s*\((copy|copia)( \d+)?\)|\s+-?\s*(copy|copia))+$", "", p.stem, flags=re.I)
+    return s.strip().lower()
+
+
+def line(p):
+    st = p.stat()
+    day = datetime.date.fromtimestamp(st.st_mtime)
+    return f"{day}  {st.st_size/1e6:7.1f} MB  {p.relative_to(d)}"
+
+
+def show(groups):
+    for keep, old in groups:
+        print(f"\n  keep   {line(keep)}")
+        for p in old:
+            print(f"  trash  {line(p)}")
+
+
+def trash(groups):
+    old = [p for _, o in groups for p in o]
+    size = sum(p.stat().st_size for p in old)
+    answer = input(f"\nMove {len(old)} files ({size/1e6:.1f} MB) to the Trash? [y/N] ")
+    if answer.strip().lower() != "y":
+        print("Nothing moved.")
+        return
+    for p in old:
+        subprocess.run(["gio", "trash", "--", str(p)])
+    left = sum(p.exists() for p in old)
+    print(f"Moved to the Trash: {len(old) - left}" + (f"; could not move {left}" if left else ""))
+
+
+def in_project(p):
+    """Inside a website or Git folder, where a missing file could break things."""
+    for q in p.parents:
+        if q == d:
+            return False
+        if (q / ".git").exists() or (q / "index.html").exists():
+            return True
+    return False
+
+
+if not shutil.which("gio"):
+    sys.exit("The 'gio' command is missing, so nothing can go to the Trash.")
+newest = lambda ps: sorted(ps, key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+pdfs = [p for p in d.rglob("*") if p.suffix.lower() == ".pdf" and p.is_file()
+        and not p.is_symlink() and p.stat().st_size and not in_project(p)]
+print(f"{len(pdfs):,} PDFs in {d}")
+
+by_size = defaultdict(list)
+for p in pdfs:
+    by_size[p.stat().st_size].append(p)
+by_hash = defaultdict(list)
+for group in by_size.values():
+    if len(group) > 1:
+        for p in group:
+            by_hash[digest(p)].append(p)
+same = [(g[0], g[1:]) for g in map(newest, by_hash.values()) if len(g) > 1]
+print("\n1. IDENTICAL COPIES")
+if same:
+    show(sorted(same, key=lambda g: g[0].name.lower()))
+    trash(same)
+else:
+    print("None.")
+
+print("\n2. OLDER VERSIONS")
+if not (shutil.which("pdftotext") and shutil.which("pdfinfo")):
+    sys.exit("Skipped: this needs poppler-utils (sudo apt install poppler-utils).")
+# Copies already dealt with above count once, as the one kept.
+copies = {p for _, old in same for p in old}
+by_name = defaultdict(list)
+for p in pdfs:
+    if p not in copies and p.exists():
+        by_name[base(p)].append(p)
+older, unsure = [], []
+for group in map(newest, by_name.values()):
+    if len(group) < 2:
+        continue
+    keep, text, n, old = group[0], words(group[0]), pages(group[0]), []
+    for p in group[1:]:
+        w = words(p)
+        if len(text) < 50 or len(w) < 50:
+            why = "no readable text to compare"
+        elif SequenceMatcher(None, text, w, autojunk=False).ratio() < 0.8:
+            why = "looks like a different document"
+        elif pages(p) > n:
+            why = "older, but has more pages"
+        elif marked(p):
+            why = "older, but has highlights or notes"
+        else:
+            old.append(p)
+            continue
+        unsure.append((keep, p, why))
+    if old:
+        older.append((keep, old))
+if unsure:
+    print("\nSame name, but left alone:")
+    for keep, p, why in unsure:
+        print(f"\n         {line(keep)}\n         {line(p)}\n         {why}")
+if older:
+    print("\nTo clear:")
+    show(sorted(older, key=lambda g: g[0].name.lower()))
+    trash(older)
+else:
+    print("None to clear.")
